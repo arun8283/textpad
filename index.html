@@ -28,6 +28,7 @@
   <div id="editorScreen" hidden>
     <h2 id="greeting"></h2>
     <textarea id="text" dir="auto" maxlength="45000"></textarea> <!-- dir=auto handles right-to-left -->
+    <p id="wordCount"></p> <!-- the name and word count appear here -->
     <p><button id="saveBtn" type="button">Save</button><span id="status"></span></p>
   </div>
 
@@ -78,7 +79,19 @@
       // Autosave every 60s; the random delay spreads users out
       setTimeout(() => setInterval(() => save(false), 60000), Math.random() * 30000);
     });
+    
+// Counts words and shows the message in Tamil
+function updateCount() {
+  const words = $('text').value
+    .split(/\s+/)                               // split at spaces and new lines
+    .filter(w => /[\p{L}\p{N}]/u.test(w));      // keep pieces with a letter or number, in any language
+  const n = words.length;                       // number of words
+  const label = n === 1 ? 'வார்த்தை' : 'வார்த்தைகள்'; // singular or plural
+  $('wordCount').textContent = `${userName}, நீங்க ${n} ${label} எழுதியுள்ளீர்கள்`; // safe text, not HTML
+}
 
+$('text').addEventListener('input', updateCount); // recount on every change
+    
     // ---------- Saving ----------
     // Keep a local draft on every change
     $('text').addEventListener('input', () => {
