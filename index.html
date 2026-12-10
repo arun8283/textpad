@@ -2,37 +2,60 @@
 <html>
 <head>
   <meta charset="UTF-8"> <!-- supports all languages and emoji -->
-  <meta name="viewport" content="width=device-width, initial-scale=1"> <!-- fits phone screens -->
-  <title>Text Pad</title> <!-- browser tab title -->
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Text Pad</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 700px; margin: 40px auto; padding: 0 16px; } /* centered column */
-    input, textarea, button { font-size: 16px; padding: 10px; }     /* readable controls */
-    textarea { width: 100%; height: 55vh; box-sizing: border-box; } /* large typing area */
-    #status { margin-left: 12px; color: #555; }                     /* save message */
-    /* Full-screen warning layer */
+    body { font-family: system-ui, sans-serif; max-width: 700px; margin: 40px auto; padding: 0 16px; }
+    input, textarea, button { font-size: 16px; padding: 10px; }
+    textarea { width: 100%; height: 55vh; box-sizing: border-box; }   /* big free-text area */
+    textarea.short { height: 90px; }                                  /* small short-answer boxes */
+    .prompt { margin: 18px 0 6px; font-weight: 600; }                 /* text above each box */
+    button.big { display: block; width: 100%; margin: 12px 0; }       /* menu buttons */
+    .status { margin-left: 12px; color: #555; }
+    [hidden] { display: none !important; }                            /* hidden means hidden */
     #warning { position: fixed; inset: 0; background: rgba(0,0,0,.75); display: flex; align-items: center; justify-content: center; }
-    #warning[hidden] { display: none; }                             /* invisible until needed */
-    #warning div { background: #fff; padding: 24px; border-radius: 8px; max-width: 360px; text-align: center; } /* popup box */
+    #warning div { background: #fff; padding: 24px; border-radius: 8px; max-width: 360px; text-align: center; }
   </style>
 </head>
 <body>
-  <!-- Screen 1: ask for the name -->
+  <!-- Screen 1: name -->
   <form id="nameScreen">
     <h2>What's your name?</h2>
     <p>Leaving this window, copy/paste and Control/Option/Command keys are recorded.</p>
-    <input id="name" required maxlength="100" autocomplete="off"> <!-- cannot be empty -->
+    <input id="name" required maxlength="100" autocomplete="off">
     <button>Continue</button>
   </form>
 
-  <!-- Screen 2: editor, hidden until a name is entered -->
-  <div id="editorScreen" hidden>
-    <h2 id="greeting"></h2>
-    <textarea id="text" dir="auto" maxlength="45000"></textarea> <!-- dir=auto handles right-to-left -->
-    <p id="wordCount"></p> <!-- the name and word count appear here -->
-    <p><button id="saveBtn" type="button">Save</button><span id="status"></span></p>
+  <!-- Screen 2: menu -->
+  <div id="menuScreen" hidden>
+    <h2 id="menuGreeting"></h2>
+    <button id="goFree" class="big" type="button">Free text</button>
+    <button id="goShort" class="big" type="button">Short answers (5 questions)</button>
   </div>
 
-  <!-- Our own popup: the built-in alert() would disturb window focus -->
+  <!-- Screen 3: free text -->
+  <div id="freeScreen" hidden>
+    <h2 id="greeting"></h2>
+    <textarea id="text" dir="auto" maxlength="45000"></textarea>
+    <p id="wordCount"></p>
+    <p>
+      <button class="saveBtn" id="saveFree" type="button">Save</button>
+      <button class="backBtn" type="button">Save and go back to menu</button>
+      <span class="status" id="status"></span>
+    </p>
+  </div>
+
+  <!-- Screen 4: short answers -->
+  <div id="shortScreen" hidden>
+    <div id="shortBoxes"></div> <!-- the 5 prompts and boxes are built here by the script -->
+    <p>
+      <button class="saveBtn" id="saveShort" type="button">Save</button>
+      <button class="backBtn" type="button">Save and go back to menu</button>
+      <span class="status" id="shortStatus"></span>
+    </p>
+  </div>
+
+  <!-- Our own popup (alert() would disturb window focus) -->
   <div id="warning" hidden>
     <div>
       <p id="warningText"></p>
@@ -41,18 +64,29 @@
   </div>
 
   <script>
-    const API_URL = 'https://script.google.com/macros/s/AKfycbzXna3RXZhb5oRRIAdfEjkLlM7n4SMKzDrmfYWPbkHhaOVD2B_dDwdgBmUy5yhIo1brvA/exec';   // your Apps Script address
+    const API_URL = 'https://script.google.com/macros/s/AKfycbwlbQfDZeXgcvzkFsaL96OHSyWw1MGTcR743zkkqXSGVkWDQU-G9oLCKid37HdeJ0zRpw/exec';   // your Apps Script address
+
+    // ----- Your 10 texts: replace each placeholder, keep the quotes and commas -----
+    const PROMPTS = [
+      'Text 1', 'Text 2', 'Text 3', 'Text 4', 'Text 5',
+      'Text 6', 'Text 7', 'Text 8', 'Text 9', 'Text 10'
+    ];
 
     const $ = id => document.getElementById(id);  // shortcut to find elements
-    let userName, docId;                          // who is typing, and their row ID
-    let lastSaved = '';                           // last text the server confirmed
+    let userName, docId;                          // who is typing, and their key
+    let page = 'name';                            // name | menu | free | short
+    let lastFree = '';                            // last free text the server confirmed
+    let lastShort = JSON.stringify(['', '', '', '', '']); // last short answers confirmed
     let saving = false;                           // true while a save is running
+    let inFlight = Promise.resolve();             // the save currently running
+    let chosen = [];                              // indexes of this person's 5 prompts
+    let shortBuilt = false;                       // short page is built only once
     const lastLogged = {};                        // when each event type was last recorded
 
     // Sends data to Apps Script and throws an error if it fails
     async function send(data) {
-      const res = await fetch(API_URL, { method: 'POST', body: JSON.stringify(data) }); // plain-text POST
-      const result = await res.json();            // read the reply
+      const res = await fetch(API_URL, { method: 'POST', body: JSON.stringify(data) });
+      const result = await res.json();
       if (!result.ok) throw new Error(result.error);
     }
 
@@ -60,115 +94,198 @@
     const remember = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
     const recall = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 
+    // ---------- Screens ----------
+    // Shows one screen and hides the others
+    function show(p) {
+      page = p;
+      ['name', 'menu', 'free', 'short'].forEach(s => { $(s + 'Screen').hidden = (s !== p); });
+      if (p === 'free') { $('text').focus(); updateCount(); }
+      if (p === 'short') { const b = document.querySelector('#shortBoxes textarea'); if (b) b.focus(); }
+    }
+
     // ---------- Name screen ----------
     $('nameScreen').addEventListener('submit', e => {
-      e.preventDefault();                         // stop the page reloading
-      userName = $('name').value.trim();          // remove extra spaces
-      if (!userName) return;                      // ignore blank names
+      e.preventDefault();
+      userName = $('name').value.trim();
+      if (!userName) return;
 
-      // Same browser + same name = same ID, so a refresh reuses the row
+      // Same browser + same name = same ID, so a refresh reuses the same rows
       docId = recall('id:' + userName) || Date.now() + '-' + Math.random().toString(36).slice(2);
       remember('id:' + userName, docId);
-      $('text').value = recall('draft:' + userName) || ''; // restore the local draft
 
-      $('greeting').textContent = 'Hi, ' + userName; // textContent prevents HTML injection
-      $('nameScreen').hidden = true;              // switch screens
-      $('editorScreen').hidden = false;
-      $('text').focus();
+      $('text').value = recall('draft:' + userName) || '';  // restore the free-text draft
+      $('menuGreeting').textContent = 'Hi, ' + userName;    // textContent prevents HTML injection
+      $('greeting').textContent = 'Hi, ' + userName;
+      show('menu');
 
-      // Autosave every 60s; the random delay spreads users out
-      setTimeout(() => setInterval(() => save(false), 60000), Math.random() * 30000);
+      // Autosave the open page every 60s; the random start spreads users out
+      setTimeout(() => setInterval(() => saveNow(false).catch(() => {}), 60000), Math.random() * 30000);
     });
-    
-// Counts words and shows the message in Tamil
-function updateCount() {
-  const words = $('text').value
-    .split(/\s+/)                               // split at spaces and new lines
-    .filter(w => /[\p{L}\p{N}]/u.test(w));      // keep pieces with a letter or number, in any language
-  const n = words.length;                       // number of words
-  const label = n === 1 ? 'வார்த்தை' : 'வார்த்தைகள்'; // singular or plural
-  $('wordCount').textContent = `${userName}, நீங்க ${n} ${label} எழுதியுள்ளீர்கள்`; // safe text, not HTML
-}
 
-$('text').addEventListener('input', updateCount); // recount on every change
-    
-    // ---------- Saving ----------
-    // Keep a local draft on every change
+    // ---------- Menu ----------
+    $('goFree').addEventListener('click', () => show('free'));
+    $('goShort').addEventListener('click', () => { buildShort(); show('short'); });
+
+    // Save first, then return to the menu (stays put if the save fails)
+    document.querySelectorAll('.backBtn').forEach(b => b.addEventListener('click', () => {
+      inFlight.catch(() => {})              // let any running save finish
+        .then(() => saveNow(false))         // save anything new
+        .then(() => show('menu'))
+        .catch(() => {});                   // failure message is already on screen
+    }));
+
+    // ---------- Short answers page ----------
+    function buildShort() {
+      if (shortBuilt) return;
+      shortBuilt = true;
+
+      // Reuse this person's earlier 5 prompts, or pick 5 new random ones
+      try { chosen = JSON.parse(recall('prompts:' + docId)) || []; } catch (e) { chosen = []; }
+      chosen = Array.isArray(chosen) ? chosen.filter(i => PROMPTS[i] !== undefined) : [];
+      if (chosen.length !== 5) {
+        const all = PROMPTS.map((_, i) => i);
+        for (let i = all.length - 1; i > 0; i--) {          // shuffle (Fisher-Yates)
+          const j = Math.floor(Math.random() * (i + 1));
+          [all[i], all[j]] = [all[j], all[i]];
+        }
+        chosen = all.slice(0, 5);                           // first 5 of the shuffle
+        remember('prompts:' + docId, JSON.stringify(chosen));
+      }
+
+      let drafts = [];                                      // restore earlier answers
+      try { drafts = JSON.parse(recall('answers:' + docId)) || []; } catch (e) {}
+
+      chosen.forEach((pid, i) => {
+        const label = document.createElement('p');
+        label.className = 'prompt';
+        label.textContent = (i + 1) + '. ' + PROMPTS[pid];  // textContent = safe text
+        const box = document.createElement('textarea');
+        box.className = 'short';
+        box.dir = 'auto';                                   // right-to-left languages work
+        box.maxLength = 400;                                // roughly 20 words; adjust if needed
+        box.value = drafts[i] || '';
+        box.addEventListener('input', () => {               // keep a local copy on every change
+          remember('answers:' + docId, JSON.stringify(shortItems().map(x => x.answer)));
+          $('shortStatus').textContent = 'Unsaved changes';
+        });
+        $('shortBoxes').append(label, box);
+      });
+    }
+
+    // What the 5 boxes currently hold, with their prompts
+    function shortItems() {
+      const boxes = document.querySelectorAll('#shortBoxes textarea');
+      return chosen.map((pid, i) => ({
+        slot: i + 1,                 // position on the page
+        pid: pid + 1,                // prompt number, 1 to 10
+        prompt: PROMPTS[pid],        // prompt text, saved beside the answer
+        answer: boxes[i] ? boxes[i].value : ''
+      }));
+    }
+
+    // ---------- Free text page ----------
     $('text').addEventListener('input', () => {
       remember('draft:' + userName, $('text').value);
       $('status').textContent = 'Unsaved changes';
     });
 
-    // manual = true when the person clicked Save
-    function save(manual) {
-      const text = $('text').value;
-      if (saving) return;                           // never overlap saves
-      if (!manual && text === lastSaved) return;    // autosave skips unchanged text
+    // Counts words (any language) and shows the Tamil message
+    function updateCount() {
+      const words = $('text').value.split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w));
+      const n = words.length;
+      const label = n === 1 ? 'வார்த்தை' : 'வார்த்தைகள்';
+      $('wordCount').textContent = `${userName}, நீங்க ${n} ${label} எழுதியுள்ளீர்கள்`;
+    }
+    $('text').addEventListener('input', updateCount);
+
+    // ---------- Saving (works for whichever page is open) ----------
+    // Describes what the open page would send
+    function currentJob() {
+      if (page === 'free') {
+        const text = $('text').value;
+        return { key: text, saved: lastFree, el: $('status'),
+          msg: { action: 'save', id: docId, name: userName, text: text },
+          mark: () => { lastFree = text; } };
+      }
+      if (page === 'short') {
+        const items = shortItems();
+        const key = JSON.stringify(items.map(i => i.answer));
+        return { key: key, saved: lastShort, el: $('shortStatus'),
+          msg: { action: 'short', id: docId, name: userName, items: items },
+          mark: () => { lastShort = key; } };
+      }
+      return null;                                          // menu: nothing to save
+    }
+
+    // force = true for the Save button; false skips when nothing changed
+    function saveNow(force) {
+      const job = currentJob();
+      if (!job) return Promise.resolve();
+      if (!force && job.key === job.saved) return Promise.resolve(); // nothing new
+      if (saving) return inFlight;                          // never overlap saves
+
+      const p = page;                                       // remember which page started this
       saving = true;
-      $('saveBtn').disabled = true;
-      $('status').textContent = 'Saving...';
+      document.querySelectorAll('.saveBtn').forEach(b => { b.disabled = true; });
+      job.el.textContent = 'Saving...';
 
-      send({ action: 'save', id: docId, name: userName, text: text })
-        .then(() => {                               // the save worked
-          lastSaved = text;                         // record what was sent
-          done($('text').value === text             // did they keep typing?
+      inFlight = send(job.msg)
+        .then(() => {
+          job.mark();                                       // record what was sent
+          const cur = currentJob();
+          job.el.textContent = (page === p && cur && cur.key === job.key)
             ? 'Saved at ' + new Date().toLocaleTimeString()
-            : 'Unsaved changes');
+            : 'Unsaved changes';                            // they kept typing meanwhile
         })
-        .catch(err => done('Save failed, please retry: ' + err.message)); // the save failed
+        .catch(err => {
+          job.el.textContent = 'Save failed, please retry: ' + err.message;
+          throw err;                                        // lets callers know it failed
+        })
+        .finally(() => {
+          saving = false;
+          document.querySelectorAll('.saveBtn').forEach(b => { b.disabled = false; });
+        });
+      return inFlight;
     }
 
-    // Re-enable the button and show the result
-    function done(message) {
-      saving = false;
-      $('saveBtn').disabled = false;
-      $('status').textContent = message;
-    }
+    document.querySelectorAll('.saveBtn').forEach(b =>
+      b.addEventListener('click', () => saveNow(true).catch(() => {})));
 
-    $('saveBtn').addEventListener('click', () => save(true));
-
-    // ---------- Monitoring ----------
+    // ---------- Monitoring (same rules on every page after the name) ----------
     function flag(type) {
-      if (!docId) return;                          // not started yet
+      if (!docId) return;                                   // not started yet
       $('warningText').textContent = 'Warning: ' + type + '. This has been recorded.';
-      $('warning').hidden = false;                 // show the popup
+      $('warning').hidden = false;
 
+      const full = type + ' (' + page + ' page)';           // the log says which page
       const now = Date.now();
-      if (now - (lastLogged[type] || 0) < 2000) return; // skip duplicates within 2 seconds
-      lastLogged[type] = now;
+      if (now - (lastLogged[full] || 0) < 2000) return;     // skip duplicates within 2 seconds
+      lastLogged[full] = now;
 
-      send({ action: 'event', id: docId, name: userName, type: type }) // store the warning
+      send({ action: 'event', id: docId, name: userName, type: full })
         .catch(err => console.error('Event not saved:', err.message));
     }
 
-    // Clicking another window or app
     window.addEventListener('blur', () => flag('Left the window'));
+    document.addEventListener('visibilitychange', () => { if (document.hidden) flag('Tab hidden'); });
 
-    // Switching tabs or minimizing
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) flag('Tab hidden');
-    });
-
-    // Control, Option/Alt, Command/Windows keys
     document.addEventListener('keydown', e => {
-      if (['Control', 'Alt', 'AltGraph', 'Meta'].includes(e.key) && !e.repeat) {
-        flag(e.key + ' key pressed');
-      }
+      if (['Control', 'Alt', 'AltGraph', 'Meta'].includes(e.key) && !e.repeat) flag(e.key + ' key pressed');
     });
 
-    // Block and record clipboard, drag-and-drop and right-click
     ['copy', 'cut', 'paste', 'drop', 'contextmenu'].forEach(action => {
       document.addEventListener(action, e => {
-        if (!docId) return;                        // allow these on the name screen
-        e.preventDefault();                        // stop the action
+        if (!docId) return;                                 // allowed on the name screen
+        e.preventDefault();
         flag('Attempted ' + action);
       });
     });
 
-    // Close the popup and return to typing
+    // Close the popup and go back to typing
     $('warningOk').addEventListener('click', () => {
       $('warning').hidden = true;
-      $('text').focus();
+      const box = page === 'free' ? $('text') : document.querySelector('#shortBoxes textarea');
+      if (box) box.focus();
     });
   </script>
 </body>
