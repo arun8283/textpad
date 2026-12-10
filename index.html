@@ -40,6 +40,11 @@
     <textarea id="text" dir="auto" maxlength="45000"></textarea>
     <p id="wordCount"></p>
     <p>
+  <span id="face" style="font-size: 28px;">😢</span> <!-- face that changes with the count -->
+  <progress id="prog" max="300" value="0" style="width: 60%;"></progress> <!-- built-in bar -->
+  <span id="pct">0%</span>
+</p>
+    <p>
       <button class="saveBtn" id="saveFree" type="button">Save</button>
       <button class="backBtn" type="button">Save and go back to menu</button>
       <span class="status" id="status"></span>
@@ -191,12 +196,23 @@
     });
 
     // Counts words (any language) and shows the Tamil message
-    function updateCount() {
-      const words = $('text').value.split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w));
-      const n = words.length;
-      const label = n === 1 ? 'வார்த்தை' : 'வார்த்தைகள்';
-      $('wordCount').textContent = `${userName}, நீங்க ${n} ${label} எழுதியுள்ளீர்கள்`;
-    }
+    // Counts words (any language), shows the Tamil message, and updates the bar and face
+function updateCount() {
+  const GOAL = 300;                                   // words that mean 100%
+  const words = $('text').value.split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w));
+  const n = words.length;
+  const label = n === 1 ? 'வார்த்தை' : 'வார்த்தைகள்';
+  $('wordCount').textContent = `${userName}, நீங்க ${n} ${label} எழுதியுள்ளீர்கள்`;
+
+  const pct = Math.min(100, Math.round(n / GOAL * 100)); // 0 to 100, never above
+  $('prog').value = Math.min(n, GOAL);                   // fill the bar
+  $('pct').textContent = pct + '%';
+
+  // Pick a face by progress: sadder at the start, happier near the goal
+  const faces = ['😢', '😟', '😐', '🙂', '😀', '🤩'];
+  const step = n === 0 ? 0 : n >= GOAL ? 5 : 1 + Math.floor(pct / 25); // 0, 1 to 4, then 5 at the goal
+  $('face').textContent = faces[step];
+}
     $('text').addEventListener('input', updateCount);
 
     // ---------- Saving (works for whichever page is open) ----------
