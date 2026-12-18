@@ -24,6 +24,7 @@
     <p>Leaving this window, copy/paste and Control/Option/Command keys are recorded.</p>
     <input id="name" required maxlength="100" autocomplete="off">
     <button>Continue</button>
+    <p id="nameMsg"></p> <!-- shows lookup messages -->
   </form>
 
   <!-- Screen 2: menu -->
@@ -31,6 +32,9 @@
     <h2 id="menuGreeting"></h2>
     <button id="goFree" class="big" type="button">Essay</button>
     <button id="goShort" class="big" type="button">Translations (5 questions)</button>
+    <p>Your ID: <code id="myId"></code>
+  <button id="copyLink" type="button">Copy my link</button> <span id="copyMsg"></span></p>
+<p>To get your free text back on another device, open your link and enter the same name.</p>
   </div>
 
   <!-- Screen 3: free text -->
@@ -70,7 +74,7 @@
   </div>
 
   <script>
-    const API_URL = 'https://script.google.com/macros/s/AKfycbwlbQfDZeXgcvzkFsaL96OHSyWw1MGTcR743zkkqXSGVkWDQU-G9oLCKid37HdeJ0zRpw/exec';   // your Apps Script address
+    const API_URL = 'https://script.google.com/macros/s/AKfycbzDH4ewGOn650TjhFPd0kTGf9h6R2lyzZZ_n1tBnzt2hF9LE_Nmb0R6GoowObv_P9BefA/exec';   // your Apps Script address
 
     // ----- Your 10 texts: replace each placeholder, keep the quotes and commas -----
     const PROMPTS = [
@@ -86,6 +90,8 @@
     let saving = false;                           // true while a save is running
     let inFlight = Promise.resolve();             // the save currently running
     let chosen = [];                              // indexes of this person's 5 prompts
+    const urlId = new URLSearchParams(location.search).get('id'); // the ?id=... part of the address, if any
+if (urlId) $('nameMsg').textContent = 'Enter the same name you used before to load your saved text.';
     let shortBuilt = false;                       // short page is built only once
     const lastLogged = {};                        // when each event type was last recorded
 
@@ -110,23 +116,59 @@
     }
 
     // ---------- Name screen ----------
-    $('nameScreen').addEventListener('submit', e => {
-      e.preventDefault();
-      userName = $('name').value.trim();
-      if (!userName) return;
+$('nameScreen').addEventListener('submit', async e => {   // async so we can wait for the server
+  e.preventDefault();
+  userName = $('name').value.trim();
+  if (!userName) return;
 
-      // Same browser + same name = same ID, so a refresh reuses the same rows
-      docId = recall('id:' + userName) || Date.now() + '-' + Math.random().toString(36).slice(2);
-      remember('id:' + userName, docId);
+  let restored = null;                                    // text fetched from the server, if any
+  if (urlId) {
+    $('nameMsg').textContent = 'Looking up your saved text...';
+    try {
+      const res = await fetch(API_URL + '?' + new URLSearchParams({ action: 'load', id: urlId, name: userName }));
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error);
+      if (!data.found) {                                  // wrong ID or wrong name: stay here
+        $('nameMsg').textContent = 'No saved text found for that ID and name. Check both and try again.';
+        return;
+      }
+      restored = data.text;
+    } catch (err) {
+      $('nameMsg').textContent = 'Could not load: ' + err.message;
+      return;
+    }
+    docId = urlId;                                        // keep saving into the same row
+    remember('id:' + userName, docId);                    // this browser now uses that ID too
+  } else {
+    // Same browser + same name = same ID, so a refresh reuses the same rows
+    docId = recall('id:' + userName) || Date.now() + '-' + Math.random().toString(36).slice(2);
+    remember('id:' + userName, docId);
+  }
 
-      $('text').value = recall('draft:' + userName) || '';  // restore the free-text draft
-      $('menuGreeting').textContent = 'Hi, ' + userName;    // textContent prevents HTML injection
-      $('greeting').textContent = 'Hi, ' + userName;
-      show('menu');
+  if (restored !== null) {                                // server copy replaces any local draft
+    $('text').value = restored;
+    lastFree = restored;                                  // so autosave doesn't resend it unchanged
+    remember('draft:' + userName, restored);
+  } else {
+    $('text').value = recall('draft:' + userName) || '';  // restore the local draft
+  }
 
-      // Autosave the open page every 3 minutes; the random start (up to 90s) spreads users out
-      setTimeout(() => setInterval(() => saveNow(false).catch(() => {}), 180000), Math.random() * 90000);
-    });
+  $('myId').textContent = docId;                          // show the ID so it can be kept
+  $('menuGreeting').textContent = 'Hi, ' + userName;      // textContent prevents HTML injection
+  $('greeting').textContent = 'Hi, ' + userName;
+  show('menu');
+
+  // Autosave the open page every 3 minutes; the random start (up to 90s) spreads users out
+  setTimeout(() => setInterval(() => saveNow(false).catch(() => {}), 180000), Math.random() * 90000);
+});
+
+// Copies a link with the ID in it (a button click is allowed; Cmd+C elsewhere is still blocked)
+$('copyLink').addEventListener('click', () => {
+  const link = location.origin + location.pathname + '?id=' + encodeURIComponent(docId);
+  navigator.clipboard.writeText(link).then(
+    () => { $('copyMsg').textContent = 'Link copied'; },
+    () => { $('copyMsg').textContent = 'Copy failed'; });
+});
 
     // ---------- Menu ----------
     $('goFree').addEventListener('click', () => show('free'));
